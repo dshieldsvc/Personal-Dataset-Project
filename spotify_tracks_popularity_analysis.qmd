@@ -1,0 +1,220 @@
+---
+title: "Spotify Tracks Popularity Analysis"
+format: html
+---
+
+```{r}
+
+library(tidyverse)
+
+spotify_top = read.csv("spotify100k.csv")
+head(spotify_top, 20)
+```
+
+```{r}
+#cleaning and removing missing and repeating data
+spotify_top = spotify_top %>%
+  filter(!is.na(popularity), !is.na(track_id), track_id != "") %>%
+  distinct(track_id, .keep_all = TRUE)
+
+spotify_top = na.omit(spotify_top)
+spotify_top$mode = as.factor(spotify_top$mode)
+```
+
+
+```{r}
+#eda
+#spotify_top %>%
+ # ggplot(aes(x = danceability, y = popularity)) +
+ # geom_point() +
+ # geom_smooth(method = "lm", formula = y ~ x)
+
+# pairs(spotify_top[, c("popularity", "danceability", "valence", "energy", "acousticness", "liveness", "speechiness", "tempo")])
+#took way too long to render
+spotify_top %>%
+  ggplot(aes(x = popularity)) +
+  geom_histogram(binwidth = 5)
+```
+
+
+```{r}
+#first try at linear model, very low R^2
+
+lm_1 = lm(popularity ~ danceability + valence + energy + acousticness + liveness + speechiness, spotify_top)
+summary(lm_1)
+```
+
+
+```{r}
+#removed tracks with 0 popularity and tried adding genre and more predictors
+
+spotify_active = spotify_top %>%
+  filter(popularity > 0)
+
+lm_2 = lm(popularity ~ track_genre + danceability + valence + energy + acousticness + liveness + speechiness + loudness + instrumentalness + tempo + duration_ms + explicit + mode, spotify_active)
+summary(lm_2)
+
+lm_3 = lm(popularity ~ track_genre, spotify_active)
+summary(lm_3)
+
+write_csv(spotify_active, "spotify_data_clean.csv")
+```
+```{r}
+#extracting prominent genres, standardizing feature values, making a heatmap that shows the sound features of prominent genres
+
+prominent_genres = c("blues", "country","classical","funk","hardcore","heavy-metal","hip-hop","jazz","k-pop","pop","r-n-b","rock-n-roll","soul","world-music")
+spotify_prominent = spotify_top %>%
+  filter(track_genre %in% prominent_genres)
+
+spotify_prom_standard = spotify_prominent %>%
+  mutate(across(c(acousticness,danceability,energy,instrumentalness,liveness,loudness,speechiness,valence), ~ scale(.)))
+
+pred_mean_wide = spotify_prom_standard %>%
+  group_by(track_genre) %>%
+  summarize(Acousticness = mean(acousticness), Danceability = mean(danceability), Energy = mean(energy), Instrumentalness = mean(instrumentalness), Liveness = mean(liveness), Loudness = mean(loudness), Speechiness = mean(speechiness), Valence = mean(valence))
+  
+pred_mean_long = pred_mean_wide %>%
+  pivot_longer(cols = c(Acousticness,Danceability,Energy,Instrumentalness,Liveness,Loudness,Speechiness,Valence), names_to = "feature", values_to = "zscore")
+
+pred_mean_long %>%
+  ggplot(aes(x=track_genre, y=feature, fill = zscore)) + 
+  geom_tile() + 
+  theme(axis.text.x = element_text(angle = 90)) + 
+  labs(x = "Genre", y = "Feature", title = "mean audio feature ratings across different genres (standardized)") + 
+  scale_fill_gradient2(low = "red", mid = "white", high = "darkgreen")
+```
+
+
+```{r}
+#fitting a model for every genre
+
+library(purrr)
+library(broom)
+
+lms_by_genre = spotify_active %>%
+  nest(data = -track_genre) %>%
+  mutate(model = map(data, \(d) lm(popularity ~ danceability + valence + energy + acousticness + liveness + speechiness + loudness + instrumentalness, data = d)),
+tidied = map(model, glance)) %>%
+  unnest(tidied)
+
+lms_by_genre2 = spotify_active %>%
+  nest(data = -track_genre) %>%
+  mutate(model = map(data, \(d) lm(popularity ~ danceability + valence + energy + acousticness + liveness + speechiness + loudness + instrumentalness, data = d)),
+tidied = map(model, tidy)) %>%
+  unnest(tidied)
+
+lms_top = lms_by_genre %>%
+  arrange(desc(abs(adj.r.squared))) %>%
+  filter(abs(adj.r.squared) > 0.2)
+lms_top_pvals = lms_by_genre2 %>%
+  filter(track_genre %in% lms_top$track_genre) %>%
+  filter(term != "(Intercept)")
+  
+
+list = c(1,2,3,4,5,6,7,8,9)
+for (n in list) {
+  cat(n," ",lms_top$track_genre[n])
+  print(summary(lms_top$model[[n]]))
+}
+
+lms_bot = lms_by_genre %>%
+  arrange(abs(adj.r.squared)) %>%
+  filter(abs(adj.r.squared) < 0.01)
+
+
+
+list1 = c(1,2,3,4,5,6,7,8,9,10,11,12,13,14)
+for (i in list) {
+  cat(i," ",lms_bot$track_genre[i])
+  print(summary(lms_bot$model[[i]]))
+}
+
+write_csv(lms_by_genre, "lms_by_genre.csv")
+
+```
+
+
+
+
+
+
+
+
+
+```{r}
+
+prominent_lms = lms_by_genre2 %>%
+  filter(track_genre %in% prominent_genres)
+
+head(spotify_prominent)
+```
+```{r}
+prominent_lms_r2 = lms_by_genre %>%
+  filter(track_genre %in% prominent_genres)
+prominent_lms_r2
+
+
+prominent_lms = prominent_lms %>%
+  filter(term != "(Intercept)")
+head(prominent_lms)
+terms = c("danceability","valence","energy","acousticness","liveness","speechiness","loudness","instrumentalness")
+
+p_array = lms_by_genre2 %>%
+  distinct(track_genre)
+
+for (i in terms) {
+  term_pvals = lms_by_genre2 %>%
+  filter(term == i) %>%
+  select(track_genre, p.value) %>%
+  rename("{i}" := p.value)
+p_array = p_array %>%
+    left_join(term_pvals, by = "track_genre")
+}
+p_array_prom = p_array %>%
+  filter(track_genre %in% prominent_genres)
+head(p_array)
+head(p_array_prom)
+
+#dang it I just realized long format is better for a heatmap anyways
+
+write_csv(p_array, "predictor_p_values.csv")
+
+```
+
+
+```{r}
+hmap_data = lms_top_pvals %>%
+  arrange(term) %>%
+  select(track_genre, term, p.value)
+library(scales)
+ggplot(hmap_data, aes(x = track_genre, y = term, fill = p.value)) + 
+  geom_tile() + theme_minimal() + 
+  theme(axis.text.x = element_text(angle = 90)) +
+  labs(x = "genre", y = "predictor", title = "p value of different popularity predictors across top models") + 
+  scale_fill_gradient2(low = "white", high = "red", midpoint = -0.05) + 
+  geom_text(aes(label = round(p.value, digits = 3)), color = "black", size = 2)
+
+
+```
+
+
+
+
+```{r}
+
+lms_top %>%
+ggplot(aes(x = track_genre, y = abs(adj.r.squared))) + 
+  geom_col(fill = "orange") + 
+  labs(x = "Track Genre", y = "Adusted R Squared", title = "Correlation Coefficients of Genres with Best Linear Models") + 
+  theme_minimal()
+
+
+lms_by_genre %>%
+  ggplot(aes(x = abs(adj.r.squared))) + 
+  geom_histogram(binwidth = (0.015), fill = "blue") + 
+  labs(title = "Distribution of Correlation Coefficient of Linear Models of Predicted 
+       Song Popularity across Different Music Genres", x = "Adjusted R squared", y = "Count") + theme_minimal()
+```
+
+```
+
